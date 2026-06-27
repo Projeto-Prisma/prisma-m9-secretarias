@@ -9,6 +9,61 @@ from app.database import get_db
 router = APIRouter(prefix="/secretarias", tags=["secretarias"])
 
 
+def _verificar_unicidade(
+    db: Session,
+    nome: str | None,
+    sigla: str | None,
+    excluir_id: UUID | None = None,
+) -> None:
+    """Garante que nome e sigla sejam únicos entre secretarias ativas."""
+    base = db.query(models.Secretaria).filter(models.Secretaria.ativo == True)
+    if excluir_id is not None:
+        base = base.filter(models.Secretaria.id != excluir_id)
+
+    if nome and base.filter(models.Secretaria.nome.ilike(nome)).first():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f'Já existe uma secretaria ativa com o nome "{nome}"',
+        )
+    if sigla and base.filter(models.Secretaria.sigla.ilike(sigla)).first():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f'Já existe uma secretaria ativa com a sigla "{sigla.upper()}"',
+        )
+
+
+def _verificar_categorias_duplicadas(
+    db: Session,
+    categorias: list[str],
+    excluir_id: UUID | None = None,
+) -> None:
+    """
+    Garante que nenhuma categoria em `categorias` já pertença a outra
+    secretaria ativa. Ignora a própria secretaria quando `excluir_id` é
+    fornecido (fluxo de edição).
+    """
+    conflitos: list[str] = []
+    for categoria in categorias:
+        query = (
+            db.query(models.Secretaria)
+            .filter(
+                models.Secretaria.ativo == True,
+                models.Secretaria.categorias.contains([categoria]),
+            )
+        )
+        if excluir_id is not None:
+            query = query.filter(models.Secretaria.id != excluir_id)
+        dono = query.first()
+        if dono:
+            conflitos.append(f'"{categoria}" já pertence a {dono.nome} ({dono.sigla})')
+
+    if conflitos:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Conflito de categorias: " + "; ".join(conflitos),
+        )
+
+
 @router.get("/", response_model=list[schemas.SecretariaResponse])
 def listar(db: Session = Depends(get_db)):
     return db.query(models.Secretaria).filter(models.Secretaria.ativo == True).all()
@@ -33,6 +88,8 @@ def buscar(id: UUID, db: Session = Depends(get_db)):
 
 @router.post("/", response_model=schemas.SecretariaResponse, status_code=status.HTTP_201_CREATED)
 def criar(payload: schemas.SecretariaCreate, db: Session = Depends(get_db)):
+    _verificar_unicidade(db, payload.nome, payload.sigla)
+    _verificar_categorias_duplicadas(db, payload.categorias)
     secretaria = models.Secretaria(**payload.model_dump())
     db.add(secretaria)
     db.commit()
@@ -45,7 +102,14 @@ def atualizar(id: UUID, payload: schemas.SecretariaUpdate, db: Session = Depends
     secretaria = db.query(models.Secretaria).filter(models.Secretaria.id == id).first()
     if not secretaria:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Secretaria não encontrada")
-    for campo, valor in payload.model_dump(exclude_unset=True).items():
+
+    dados = payload.model_dump(exclude_unset=True)
+    _verificar_unicidade(db, dados.get("nome"), dados.get("sigla"), excluir_id=id)
+    novas_categorias = dados.get("categorias")
+    if novas_categorias is not None:
+        _verificar_categorias_duplicadas(db, novas_categorias, excluir_id=id)
+
+    for campo, valor in dados.items():
         setattr(secretaria, campo, valor)
     db.commit()
     db.refresh(secretaria)
