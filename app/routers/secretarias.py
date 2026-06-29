@@ -64,9 +64,26 @@ def _verificar_categorias_duplicadas(
         )
 
 
-@router.get("/", response_model=list[schemas.SecretariaResponse])
-def listar(db: Session = Depends(get_db)):
-    return db.query(models.Secretaria).filter(models.Secretaria.ativo == True).all()
+@router.get("", response_model=list[schemas.SecretariaResponse])
+def listar(
+    area: str | None = None,
+    categoria: str | None = None,
+    sigla: str | None = None,
+    db: Session = Depends(get_db),
+):
+    """
+    Lista secretarias ativas. Aceita filtros opcionais por query param:
+      ?area=<area_responsavel>    — busca na coluna categorias (mesmo campo)
+      ?categoria=<categoria>      — idem (alias de area, para compatibilidade)
+      ?sigla=<sigla>
+    """
+    q = db.query(models.Secretaria).filter(models.Secretaria.ativo == True)
+    termo = area or categoria
+    if termo:
+        q = q.filter(models.Secretaria.categorias.contains([termo]))
+    if sigla:
+        q = q.filter(models.Secretaria.sigla.ilike(sigla))
+    return q.all()
 
 
 @router.get("/categoria/{categoria}", response_model=list[schemas.SecretariaResponse])
@@ -86,7 +103,7 @@ def buscar(id: UUID, db: Session = Depends(get_db)):
     return secretaria
 
 
-@router.post("/", response_model=schemas.SecretariaResponse, status_code=status.HTTP_201_CREATED)
+@router.post("", response_model=schemas.SecretariaResponse, status_code=status.HTTP_201_CREATED)
 def criar(payload: schemas.SecretariaCreate, db: Session = Depends(get_db)):
     _verificar_unicidade(db, payload.nome, payload.sigla)
     _verificar_categorias_duplicadas(db, payload.categorias)
