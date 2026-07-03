@@ -17,6 +17,19 @@ Este módulo é a base de configuração que sustenta o funcionamento do **M5 (R
 
 ---
 
+## Regras de negócio
+
+Implementadas em `app/routers/secretarias.py`, aplicadas tanto na criação quanto na edição:
+
+- **Nome e sigla únicos entre secretarias ativas** (`_verificar_unicidade`) — evita cadastro duplicado. Na edição, a própria secretaria é excluída da checagem.
+- **Categoria não pode pertencer a duas secretarias ativas ao mesmo tempo** (`_verificar_categorias_duplicadas`) — cada categoria de denúncia tem sempre um único órgão responsável ativo. Essa regra existe porque o M5 decide o roteamento perguntando "quem atende essa categoria"; duas secretarias reivindicando a mesma categoria tornaria o roteamento ambíguo.
+
+Violações retornam `409 Conflict` com o nome do conflito (ex.: `"Infraestrutura" já pertence a EMLURB (EML)`).
+
+Como as duas validações filtram por `ativo == True`, uma secretaria desativada libera automaticamente seu nome, sigla e categorias para reuso por outro cadastro.
+
+---
+
 ## Posição na Arquitetura
 
 ```
@@ -109,8 +122,12 @@ docker compose up
 
 | Variável | Descrição | Padrão |
 |----------|-----------|--------|
-| `DATABASE_URL` | URL de conexão com o PostgreSQL | `postgresql://user:pass@db-m9:5432/secretarias` |
-| `PORT` | Porta em que a API sobe | `8009` |
+| `DATABASE_URL` | URL de conexão com o PostgreSQL, lida por `app/config.py` | `postgresql://user:pass@db-m9:5432/secretarias` |
+| `PORT` | Porta em que o `uvicorn` sobe, usada diretamente no `CMD` do `Dockerfile` (`--port ${PORT:-8009}`) | `8009` |
+
+> `.env.example` também lista `CORS_ORIGINS`, mas essa variável **não é lida pela aplicação hoje**: o CORS em `app/main.py` está com `allow_origins=["*"]` fixo no código. Se for necessário restringir origens, é preciso alterar o middleware diretamente, não apenas o `.env`.
+>
+> O SQLAlchemy é síncrono (`psycopg2-binary`), diferente do M6 (assíncrono) — faz sentido aqui porque não há consumo de fila concorrendo por I/O, apenas requisições REST pontuais de CRUD. O Alembic está nas dependências (`requirements.txt`) mas ainda não está ativo: a tabela é criada via `Base.metadata.create_all()` no startup, já que o schema é simples e estável.
 
 ---
 
